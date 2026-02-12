@@ -40,6 +40,15 @@ def main(args):
     else:
         asr_model = ASRModel.from_pretrained(args.model_id, map_location=device)  # type: ASRModel
     
+    # Load checkpoint if provided
+    if args.ckpt_file is not None:
+        print(f"Loading checkpoint: {args.ckpt_file}")
+        checkpoint = torch.load(args.ckpt_file, map_location=device, weights_only=False)
+        if 'state_dict' in checkpoint:
+            asr_model.load_state_dict(checkpoint['state_dict'], strict=False)
+        else:
+            asr_model.load_state_dict(checkpoint, strict=False)
+    
     asr_model.to(compute_dtype)
     asr_model.eval()
 
@@ -150,11 +159,19 @@ def main(args):
 
     avg_time = total_time / len(all_data["audio_filepaths"])
 
+    # Use custom model_id if checkpoint is loaded
+    model_id_for_manifest = args.model_id
+    if args.ckpt_file is not None:
+        # Create a descriptive name from checkpoint path
+        ckpt_basename = os.path.basename(args.ckpt_file).replace('.ckpt', '')
+        model_dir = os.path.basename(os.path.dirname(os.path.dirname(args.ckpt_file)))
+        model_id_for_manifest = f"{model_dir}--{ckpt_basename}"
+
     # Write manifest results (WER and RTFX)
     manifest_path = data_utils.write_manifest(
         all_data["references"],
         predictions,
-        args.model_id,
+        model_id_for_manifest,  # MODIFIED: Use custom name for checkpoints
         args.dataset_path,
         args.dataset,
         args.split,
@@ -174,6 +191,25 @@ def main(args):
 
     print("RTFX:", rtfx)
     print("WER:", wer, "%")
+    
+    # Save results to CSV
+    import csv
+    csv_path = os.path.join(os.path.dirname(manifest_path), "wer_summary.csv")
+    write_header = not os.path.exists(csv_path)
+    with open(csv_path, "a", newline="") as f:
+        writer = csv.writer(f)
+        if write_header:
+            writer.writerow(["model_id", "dataset", "split", "wer", "rtfx", "num_samples", "audio_hours"])
+        writer.writerow([
+            model_id_for_manifest,
+            args.dataset,
+            args.split,
+            wer,
+            rtfx,
+            len(all_data["references"]),
+            round(audio_length / 3600, 4),
+        ])
+    print("Summary CSV:", os.path.abspath(csv_path))
 
 
 if __name__ == "__main__":
@@ -181,6 +217,9 @@ if __name__ == "__main__":
 
     parser.add_argument(
         "--model_id", type=str, required=True, help="Model identifier. Should be loadable with NVIDIA NeMo.",
+    )
+    parser.add_argument(
+        "--ckpt_file", type=str, default=None, help="Optional: Path to checkpoint file to load after model initialization.",  # ADDED
     )
     parser.add_argument(
         '--dataset_path', type=str, default='esb/datasets', help='Dataset path. By default, it is `esb/datasets`'
